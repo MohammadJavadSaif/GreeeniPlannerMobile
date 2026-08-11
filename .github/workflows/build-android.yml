@@ -84,7 +84,26 @@ jobs:
           npm install --no-save @tauri-apps/cli-linux-x64-gnu
 
       - name: Initialize Android project
-        run: npm run tauri:android:init
+        run: |
+          npm run tauri:android:init
+
+          # Set versionCode based on package.json version string
+          VERSION_CODE=$(node -p "
+            const [m, n, p] = require('./package.json').version.split('.').map(Number);
+            m * 10000 + n * 100 + p;
+          ")
+          echo "Calculated versionCode: $VERSION_CODE"
+
+          # Update build.gradle / build.gradle.kts with calculated versionCode
+          find src-tauri/gen/android -name "build.gradle*" -exec sed -i "s/versionCode = [0-9]*/versionCode = $VERSION_CODE/g" {} + || true
+          find src-tauri/gen/android -name "build.gradle*" -exec sed -i "s/versionCode [0-9]*/versionCode $VERSION_CODE/g" {} + || true
+
+          # Inject Android System Notification Permissions into AndroidManifest.xml
+          MANIFEST_FILE=$(find src-tauri/gen/android -name "AndroidManifest.xml" | grep "src/main/AndroidManifest.xml" | head -n 1)
+          if [ -n "$MANIFEST_FILE" ]; then
+            echo "Injecting notification permissions into $MANIFEST_FILE..."
+            sed -i '/<application/i \    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" \/>\n    <uses-permission android:name="android.permission.VIBRATE" \/>\n    <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" \/>\n    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" \/>' "$MANIFEST_FILE"
+          fi
 
       - name: Build Optimized Android Release APK
         run: npm run tauri:android:build
@@ -93,8 +112,12 @@ jobs:
 
       - name: Align and Sign Android APK
         run: |
-          # Generate temporary release keystore
-          keytool -genkey -v -keystore release.keystore -alias greenikey -keyalg RSA -keysize 2048 -validity 10000 -storepass greenipass -keypass greenipass -dname "CN=GreeniPlanner, OU=App, O=GreeniAI, L=City, ST=State, C=US"
+          # Use consistent repository keystore so app updates install seamlessly over previous versions
+          if [ -f "src-tauri/release.keystore" ]; then
+            cp src-tauri/release.keystore release.keystore
+          else
+            keytool -genkey -v -keystore release.keystore -alias greenikey -keyalg RSA -keysize 2048 -validity 10000 -storepass greenipass -keypass greenipass -dname "CN=GreeniPlanner, OU=App, O=GreeniAI, L=City, ST=State, C=US"
+          fi
 
           # Locate build-tools utilities
           APKSIGNER=$(find $ANDROID_HOME/build-tools -name apksigner | sort -V | tail -n 1)
