@@ -4829,6 +4829,22 @@ function showReminderToast(task, isDaily) {
   playReminderChime();
 }
 
+function requestSystemNotificationPermission() {
+  try {
+    if (window.__TAURI__ && window.__TAURI__.notification && typeof window.__TAURI__.notification.requestPermission === 'function') {
+      window.__TAURI__.notification.requestPermission().catch(() => {});
+    } else if (window.__TAURI_PLUGIN_NOTIFICATION__ && typeof window.__TAURI_PLUGIN_NOTIFICATION__.requestPermission === 'function') {
+      window.__TAURI_PLUGIN_NOTIFICATION__.requestPermission().catch(() => {});
+    }
+  } catch(e) {}
+
+  if (typeof Notification !== 'undefined' && Notification.permission === 'default') {
+    try {
+      Notification.requestPermission();
+    } catch(e) {}
+  }
+}
+
 function triggerTaskNotification(task, isDaily) {
   const sectionLabel = isDaily ? 'To Do Reminder' : 'Task Reminder';
   const timeStr = _fmtTime12(task.reminderTime || '');
@@ -4838,20 +4854,59 @@ function triggerTaskNotification(task, isDaily) {
   // 1. Show in-app Toast Notification
   showReminderToast(task, isDaily);
 
-  // 2. Trigger System Browser / Web Notification if permitted
-  if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
+  // 2. Trigger Tauri Native OS Notification (Android/iOS/Desktop)
+  let sentTauri = false;
+  try {
+    if (window.__TAURI__ && window.__TAURI__.notification && typeof window.__TAURI__.notification.sendNotification === 'function') {
+      window.__TAURI__.notification.sendNotification({ title: title, body: body });
+      sentTauri = true;
+    } else if (window.__TAURI_PLUGIN_NOTIFICATION__ && typeof window.__TAURI_PLUGIN_NOTIFICATION__.sendNotification === 'function') {
+      window.__TAURI_PLUGIN_NOTIFICATION__.sendNotification({ title: title, body: body });
+      sentTauri = true;
+    }
+  } catch(e) {}
+
+  // 3. Service Worker Background System Notification
+  if ('serviceWorker' in navigator && navigator.serviceWorker.controller) {
     try {
-      const notif = new Notification(title, {
+      navigator.serviceWorker.controller.postMessage({
+        type: 'SHOW_NOTIFICATION',
+        title: title,
         body: body,
-        icon: '/favicon.ico',
         tag: 'reminder-' + task.id,
-        renotify: true
+        isDaily: isDaily
       });
-      notif.onclick = function() {
-        window.focus();
-        if (isDaily && typeof showPage === 'function') showPage('daily');
-        else if (typeof showPage === 'function') showPage('tasks');
-      };
+    } catch(e) {}
+  }
+
+  // 4. Fallback Standard System Web Notification
+  if (!sentTauri && typeof Notification !== 'undefined' && Notification.permission === 'granted') {
+    try {
+      if ('serviceWorker' in navigator) {
+        navigator.serviceWorker.ready.then(reg => {
+          reg.showNotification(title, {
+            body: body,
+            icon: '/favicon.ico',
+            badge: '/favicon.ico',
+            tag: 'reminder-' + task.id,
+            renotify: true
+          });
+        }).catch(() => {
+          const notif = new Notification(title, { body: body, icon: '/favicon.ico', tag: 'reminder-' + task.id, renotify: true });
+          notif.onclick = function() {
+            window.focus();
+            if (isDaily && typeof showPage === 'function') showPage('daily');
+            else if (typeof showPage === 'function') showPage('tasks');
+          };
+        });
+      } else {
+        const notif = new Notification(title, { body: body, icon: '/favicon.ico', tag: 'reminder-' + task.id, renotify: true });
+        notif.onclick = function() {
+          window.focus();
+          if (isDaily && typeof showPage === 'function') showPage('daily');
+          else if (typeof showPage === 'function') showPage('tasks');
+        };
+      }
     } catch (e) {}
   }
 }
@@ -4931,11 +4986,24 @@ function checkReminders() {
 // Check for due reminders every 10 seconds
 setInterval(checkReminders, 10000);
 
+// Check immediately when app returns to foreground from background
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden) {
+    checkReminders();
+  }
+});
+
+// Register Service Worker for system background notifications
+if ('serviceWorker' in navigator) {
+  navigator.serviceWorker.register('/sw.js').catch(() => {});
+}
+
 // ── BOOT ─────────────────────────────────────────────────────────────────
 load();
 _collapsed = new Set(S.collapsed || []);   // re-sync after migration/restore
 renderGoals();
 checkReminders();
+requestSystemNotificationPermission();
 </script>
 <!-- CUSTOM DIALOG (replaces browser alert/confirm) -->
 <div class="cdialog-overlay" id="cdialog-overlay">
